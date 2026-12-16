@@ -3,6 +3,7 @@ import itertools
 
 import httpx
 import pytest
+from aidial_sdk import DIALApp
 from openai import APIStatusError
 
 from aidial_interceptors_sdk.chat_completion.base import (
@@ -24,7 +25,7 @@ _too_many_requests_error = _parse_dial_exception(
 )
 
 
-def test_to_dial_exception_drops_hop_by_hop_headers():
+def _upstream_error() -> APIStatusError:
     request = httpx.Request("POST", "http://upstream/chat/completions")
     body = {
         "error": {
@@ -47,22 +48,51 @@ def test_to_dial_exception_drops_hop_by_hop_headers():
     response.headers["Connection"] = "keep-alive"
     response.headers["Server"] = "vllm"
     response.headers["Proxy-Authenticate"] = "Basic"
+    response.headers["Date"] = "Mon, 14 Dec 2026 00:00:00 GMT"
+    return APIStatusError("Bad request", response=response, body=body)
 
-    dial = to_dial_exception(
-        APIStatusError("Bad request", response=response, body=body)
-    )
+
+def test_to_dial_exception_drops_stale_content_headers():
+    dial = to_dial_exception(_upstream_error())
 
     assert dial.status_code == 400
     assert "maximum context length" in dial.message
     names = {key.lower(): value for key, value in (dial.headers or {}).items()}
-    assert "transfer-encoding" not in names
     assert "content-length" not in names
     assert "content-encoding" not in names
-    assert "connection" not in names
-    assert "server" not in names
-    assert "proxy-authenticate" not in names
     assert names["retry-after"] == "0"
     assert names["x-request-id"] == "abc"
+
+
+async def test_dial_app_drops_upstream_hop_headers():
+    # Hop-by-hop and server/date headers are stripped by the SDK's
+    # NonForwardableHeadersMiddleware, which DIALApp installs.
+    async def _handler():
+        raise to_dial_exception(_upstream_error())
+
+    app = DIALApp()
+    app.add_api_route("/error", _handler, methods=["POST"])
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://test"
+    ) as client:
+        response = await client.post("/error")
+
+    assert response.status_code == 400
+    names = [key.decode().lower() for key, _ in response.headers.raw]
+    for header in (
+        "transfer-encoding",
+        "connection",
+        "proxy-authenticate",
+        "server",
+        "date",
+        "content-encoding",
+    ):
+        assert header not in names
+    assert names.count("content-length") == 1
+    assert response.headers["content-length"] == str(len(response.content))
+    assert response.headers["x-request-id"] == "abc"
+    assert response.headers["retry-after"] == "0"
 
 
 @pytest.mark.parametrize("stream", [False, True])
