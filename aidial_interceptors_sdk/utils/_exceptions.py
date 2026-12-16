@@ -46,10 +46,6 @@ def to_dial_exception(exc: Exception) -> DialException:
         r = exc.response
         headers = r.headers
 
-        # The body is rebuilt into a JSON error, so the upstream's
-        # Content-Length/Content-Encoding no longer describe it.
-        # Hop-by-hop and server/date headers are stripped on the way out by
-        # the SDK's NonForwardableHeadersMiddleware, which DIALApp installs.
         strip_stale_content_headers(headers)
 
         plain_headers = {
