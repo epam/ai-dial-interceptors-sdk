@@ -2,36 +2,11 @@ import contextlib
 import functools
 import logging
 
+from aidial_sdk import strip_stale_content_headers
 from aidial_sdk.exceptions import HTTPException as DialException
 from openai import APIConnectionError, APIError, APIStatusError, APITimeoutError
 
 _log = logging.getLogger(__name__)
-
-_HOP_BY_HOP_HEADERS = frozenset(
-    {
-        "connection",
-        "keep-alive",
-        "proxy-authenticate",
-        "proxy-authorization",
-        "te",
-        "trailer",
-        "transfer-encoding",
-        "upgrade",
-    }
-)
-
-# Content-Length / Content-Encoding are stale after the JSON body is rebuilt.
-_PROXY_MANAGED_RESPONSE_HEADERS = frozenset(
-    {
-        "server",
-        "content-length",
-        "content-encoding",
-    }
-)
-
-_STRIPPED_RESPONSE_HEADERS = (
-    _HOP_BY_HOP_HEADERS | _PROXY_MANAGED_RESPONSE_HEADERS
-)
 
 
 def _parse_dial_exception(
@@ -71,10 +46,14 @@ def to_dial_exception(exc: Exception) -> DialException:
         r = exc.response
         headers = r.headers
 
+        # The body is rebuilt into a JSON error, so the upstream's
+        # Content-Length/Content-Encoding no longer describe it.
+        # Hop-by-hop and server/date headers are stripped on the way out by
+        # the SDK's NonForwardableHeadersMiddleware, which DIALApp installs.
+        strip_stale_content_headers(headers)
+
         plain_headers = {
-            key.decode(): value.decode()
-            for key, value in headers.raw
-            if key.decode().lower() not in _STRIPPED_RESPONSE_HEADERS
+            key.decode(): value.decode() for key, value in headers.raw
         }
 
         try:
