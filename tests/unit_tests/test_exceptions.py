@@ -47,6 +47,7 @@ def _upstream_error() -> APIStatusError:
     response.headers["Transfer-Encoding"] = "chunked"
     response.headers["Connection"] = "keep-alive"
     response.headers["Server"] = "vllm"
+    response.headers["Proxy-Authenticate"] = "Basic"
     response.headers["Date"] = "Mon, 14 Dec 2026 00:00:00 GMT"
     return APIStatusError("Bad request", response=response, body=body)
 
@@ -82,6 +83,7 @@ async def test_dial_app_drops_upstream_hop_headers():
     for header in (
         "transfer-encoding",
         "connection",
+        "proxy-authenticate",
         "server",
         "date",
         "content-encoding",
